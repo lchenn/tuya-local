@@ -31,7 +31,11 @@ from .const import (
 from .device import async_delete_device, get_device_id, setup_device
 from .discovery import async_start_discovery, async_stop_discovery
 from .helpers.device_config import get_config
+from .helpers.tinytuya_patch import apply_cid_space_patch
 from .services import async_setup_services
+
+# Must run before any tinytuya device is created (config flow or setup).
+apply_cid_space_patch()
 
 _LOGGER = logging.getLogger(__name__)
 NOT_FOUND = "Configuration file for %s not found"

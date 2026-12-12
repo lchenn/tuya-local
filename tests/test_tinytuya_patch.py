@@ -224,3 +224,86 @@ def test_pop_child_message_never_blocks_when_gateway_busy():
     release.set()
     t.join()
     assert pop_child_message(gw, a) == {"dps": {}}
+
+
+def test_connect_backoff_grows_and_caps():
+    from custom_components.tuya_local.helpers.tinytuya_patch import (
+        CONNECT_BACKOFF_MAX,
+        CONNECT_BACKOFF_MIN,
+        connect_backoff,
+    )
+
+    assert connect_backoff(0) == 0
+    assert connect_backoff(1) == CONNECT_BACKOFF_MIN
+    assert connect_backoff(2) == CONNECT_BACKOFF_MIN * 2
+    assert connect_backoff(50) == CONNECT_BACKOFF_MAX
+
+
+def _mock_connect(mocker):
+    """Make tinytuya's sockets refuse connections; return the connect mock."""
+    sock_cls = mocker.patch("tinytuya.core.XenonDevice.socket.socket")
+    connect = sock_cls.return_value.connect
+    connect.side_effect = ConnectionRefusedError("refused")
+    return connect
+
+
+def _failing_gateway(mocker):
+    """A patched gateway with one sub-device whose connects are refused."""
+    sub = _sub()
+    gw = sub.parent
+    gw.set_socketRetryLimit(1)
+    gw.set_socketRetryDelay(0)
+    connect = _mock_connect(mocker)
+    return gw, sub, connect
+
+
+def test_gateway_reconnects_are_throttled(mocker):
+    gw, sub, connect = _failing_gateway(mocker)
+
+    first = gw._get_socket(False)
+    assert first is not True
+    assert connect.call_count == 1
+
+    # Every sub-device request during the backoff fails fast without
+    # opening another connection to the gateway.
+    for _ in range(20):
+        assert sub.status()["Err"] in ("901", "905")
+    assert connect.call_count == 1
+
+
+def test_gateway_retries_after_backoff_and_resets_on_success(mocker):
+    from custom_components.tuya_local.helpers import tinytuya_patch
+
+    gw, sub, connect = _failing_gateway(mocker)
+    clock = mocker.patch.object(tinytuya_patch.time, "monotonic", return_value=100.0)
+
+    gw._get_socket(False)
+    gw._get_socket(False)
+    assert connect.call_count == 1
+
+    clock.return_value = 100.0 + tinytuya_patch.CONNECT_BACKOFF_MIN + 0.1
+    gw._get_socket(False)
+    assert connect.call_count == 2
+    # The second failure doubles the wait.
+    clock.return_value += tinytuya_patch.CONNECT_BACKOFF_MIN + 0.1
+    gw._get_socket(False)
+    assert connect.call_count == 2
+
+    connect.side_effect = None
+    mocker.patch.object(gw, "_negotiate_session_key", return_value=True)
+    clock.return_value += tinytuya_patch.CONNECT_BACKOFF_MAX
+    assert gw._get_socket(False) is True
+    assert gw._tuya_local_connect_failures == 0
+    gw.socket = None
+    assert gw._get_socket(False) is True
+
+
+def test_plain_device_connects_are_not_throttled(mocker):
+    apply_cid_space_patch()
+    dev = tinytuya.Device(GW_ID, "127.0.0.1", KEY, version=3.4)
+    dev.set_socketRetryLimit(1)
+    dev.set_socketRetryDelay(0)
+    connect = _mock_connect(mocker)
+    dev._get_socket(False)
+    dev._get_socket(False)
+    assert connect.call_count == 2

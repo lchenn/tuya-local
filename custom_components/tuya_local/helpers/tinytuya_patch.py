@@ -24,11 +24,32 @@ import importlib
 import json
 import logging
 import threading
+import time
 
 _LOGGER = logging.getLogger(__name__)
 _PATCHED_ATTR = "_tuya_local_cid_spaces_patched"
 _IO_LOCK_ATTR = "_tuya_local_io_lock"
 _IO_LOCK_GUARD = threading.Lock()
+_NEXT_CONNECT_ATTR = "_tuya_local_next_connect"
+_CONNECT_FAILURES_ATTR = "_tuya_local_connect_failures"
+CONNECT_BACKOFF_MIN = 5
+CONNECT_BACKOFF_MAX = 60
+# tinytuya's "Network Error: Device Unreachable"
+_ERR_OFFLINE = 905
+
+
+def is_shared_gateway(device) -> bool:
+    """Return True for a gateway object whose socket sub-devices share."""
+    return not getattr(device, "parent", None) and bool(
+        getattr(device, "children", None)
+    )
+
+
+def connect_backoff(failures: int) -> float:
+    """Seconds to wait before reconnecting after consecutive failures."""
+    if failures <= 0:
+        return 0
+    return min(CONNECT_BACKOFF_MAX, CONNECT_BACKOFF_MIN * 2 ** (failures - 1))
 
 
 def gateway_io_lock(gateway) -> threading.RLock:
@@ -205,4 +226,43 @@ def apply_cid_space_patch() -> None:
 
     cls._send_receive = _send_receive
     cls._send_receive_quick = _send_receive_quick
+
+    # Throttle reconnects to shared gateways. Every sub-device's request
+    # otherwise opens a new connection as soon as the previous one failed,
+    # and gateways that accept a single local connection crash under that
+    # load. One gateway-wide backoff (like LocalTuya's single connection per
+    # gateway) bounds the attempts no matter how many sub-devices there are.
+    original_get_socket = cls._get_socket
+
+    @functools.wraps(original_get_socket)
+    def _get_socket(self, renew):
+        if not is_shared_gateway(self):
+            return original_get_socket(self, renew)
+        with gateway_io_lock(self):
+            connecting = renew or self.socket is None
+            if connecting and time.monotonic() < getattr(self, _NEXT_CONNECT_ATTR, 0):
+                return _ERR_OFFLINE
+            result = original_get_socket(self, renew)
+            if not connecting:
+                return result
+            if result is True:
+                setattr(self, _CONNECT_FAILURES_ATTR, 0)
+                setattr(self, _NEXT_CONNECT_ATTR, 0)
+            else:
+                failures = getattr(self, _CONNECT_FAILURES_ATTR, 0) + 1
+                setattr(self, _CONNECT_FAILURES_ATTR, failures)
+                setattr(
+                    self,
+                    _NEXT_CONNECT_ATTR,
+                    time.monotonic() + connect_backoff(failures),
+                )
+                _LOGGER.debug(
+                    "Gateway %s connection failed (%d in a row), next attempt in %ss",
+                    self.id,
+                    failures,
+                    connect_backoff(failures),
+                )
+            return result
+
+    cls._get_socket = _get_socket
     _LOGGER.debug("Patched tinytuya to preserve spaces in sub-device cids")

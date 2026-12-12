@@ -28,7 +28,12 @@ from .const import (
     CONF_TYPE,
     DOMAIN,
 )
-from .device import async_delete_device, get_device_id, setup_device
+from .device import (
+    _gateway_in_use,
+    async_delete_device,
+    get_device_id,
+    setup_device,
+)
 from .discovery import async_start_discovery, async_stop_discovery
 from .helpers.device_config import get_config
 from .helpers.tinytuya_patch import apply_cid_space_patch
@@ -89,7 +94,8 @@ def cleanup_failed_device(hass: HomeAssistant, device_id: str):
     api = stale.get("tuyadevice")
     if api:
         api.set_socketPersistent(False)
-        if api.parent:
+        # Leave a gateway connection open while other sub-devices share it.
+        if api.parent and not _gateway_in_use(domain_data, api.parent):
             api.parent.set_socketPersistent(False)
 
 

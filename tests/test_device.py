@@ -935,3 +935,65 @@ def test_subdevice_polls_less_often(patched_hass, mock_api):
     )
     assert sub._POLLING_INTERVAL == TuyaLocalDevice._SUBDEVICE_POLLING_INTERVAL
     assert plain._POLLING_INTERVAL == 30
+
+
+def _subdevice_with_gateway(patched_hass, mocker):
+    sub = TuyaLocalDevice(
+        "Some name",
+        "gateway_id",
+        "some.ip.address",
+        "some_local_key",
+        "3.4",
+        "child_id",
+        patched_hass,
+    )
+    sub._api = mocker.MagicMock()
+    sub._api.parent = mocker.MagicMock()
+    return sub
+
+
+def test_subdevice_never_closes_shared_gateway(patched_hass, mock_api, mocker):
+    """One sub-device's errors must not drop every sub-device's connection."""
+    sub = _subdevice_with_gateway(patched_hass, mocker)
+
+    sub._set_socket_persistent(False)
+    sub.pause()
+
+    sub._api.set_socketPersistent.assert_called_with(False)
+    for call in sub._api.parent.set_socketPersistent.call_args_list:
+        assert call.args == (True,)
+
+
+def test_plain_device_socket_persistence_unchanged(subject, mock_api):
+    subject._set_socket_persistent(False)
+    subject._api.set_socketPersistent.assert_called_with(False)
+
+
+async def test_subdevice_failed_request_keeps_gateway_open(
+    patched_hass, mock_api, mocker
+):
+    sub = _subdevice_with_gateway(patched_hass, mocker)
+    sub._api_protocol_version_index = 0
+    sub._api_protocol_working = True
+    sub._api.status.side_effect = Exception("Network Error")
+
+    await sub.async_refresh()
+
+    sub._api.parent.set_socketPersistent.assert_called()
+    for call in sub._api.parent.set_socketPersistent.call_args_list:
+        assert call.args == (True,)
+
+
+async def test_stopping_subdevice_leaves_gateway_running(
+    patched_hass, mock_api, mocker
+):
+    sub = _subdevice_with_gateway(patched_hass, mocker)
+
+    async def done():
+        return None
+
+    sub._refresh_task = asyncio.ensure_future(done())
+    await sub.async_stop()
+
+    sub._api.parent.set_socketPersistent.assert_not_called()
+    sub._api.parent.set_socketRetryLimit.assert_not_called()

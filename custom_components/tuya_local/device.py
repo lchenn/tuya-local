@@ -220,7 +220,7 @@ class TuyaLocalDevice(object):
             # Prevent any internal tinytuya retries
             self._api.set_socketRetryLimit(0)
             self._api.set_socketPersistent(False)
-            if self._api.parent:
+            if self._api.parent and not self.dev_cid:
                 self._api.parent.set_socketRetryLimit(0)
                 self._api.parent.set_socketPersistent(False)
             await self._refresh_task
@@ -306,9 +306,7 @@ class TuyaLocalDevice(object):
         finally:
             # Ensure the persistent connection is closed when the loop exits
             # and device appears as unavailable
-            self._api.set_socketPersistent(False)
-            if self._api.parent:
-                self._api.parent.set_socketPersistent(False)
+            self._set_socket_persistent(False)
             self._reset_cached_state()
 
     @property
@@ -318,9 +316,7 @@ class TuyaLocalDevice(object):
     def pause(self):
         self._temporary_poll = True
         _LOGGER.debug("%s pausing connection temporarily", self.name, False)
-        self._api.set_socketPersistent(False)
-        if self._api.parent:
-            self._api.parent.set_socketPersistent(False)
+        self._set_socket_persistent(False)
 
     def resume(self):
         self._temporary_poll = False
@@ -334,9 +330,7 @@ class TuyaLocalDevice(object):
         # all dps updated
         dps_updated = False
 
-        self._api.set_socketPersistent(persist)
-        if self._api.parent:
-            self._api.parent.set_socketPersistent(persist)
+        self._set_socket_persistent(persist)
 
         last_heartbeat = self._cached_state.get("updated_at", 0)
         wifi_api = self._api.parent or self._api
@@ -362,9 +356,7 @@ class TuyaLocalDevice(object):
                     _LOGGER.debug(
                         "%s persistant connection set to %s", self.name, persist
                     )
-                    self._api.set_socketPersistent(persist)
-                    if self._api.parent:
-                        self._api.parent.set_socketPersistent(persist)
+                    self._set_socket_persistent(persist)
                     self._last_full_poll = 0  # ensure we start with a full poll
 
                 needs_full_poll = now - self._last_full_poll > self._POLLING_INTERVAL
@@ -420,9 +412,7 @@ class TuyaLocalDevice(object):
                         if poll["Err"] in {"901", "902", "905", "906", "914"}:
                             force_backoff = True
                             persist = False
-                            self._api.set_socketPersistent(False)
-                            if self._api.parent:
-                                self._api.parent.set_socketPersistent(False)
+                            self._set_socket_persistent(False)
                         # increment the error count if not done already
                         if error_count == self._api_working_protocol_failures:
                             self._api_working_protocol_failures += 1
@@ -452,9 +442,7 @@ class TuyaLocalDevice(object):
                 # Close the persistent connection when exiting the loop
                 persist = False
                 _LOGGER.debug("%s receive loop interrupted", self.name)
-                self._api.set_socketPersistent(False)
-                if self._api.parent:
-                    self._api.parent.set_socketPersistent(False)
+                self._set_socket_persistent(False)
                 raise
             except BaseException as t:
                 _LOGGER.exception(
@@ -464,9 +452,7 @@ class TuyaLocalDevice(object):
                     t,
                 )
                 persist = False
-                self._api.set_socketPersistent(False)
-                if self._api.parent:
-                    self._api.parent.set_socketPersistent(False)
+                self._set_socket_persistent(False)
                 force_backoff = True
 
             if not self.has_returned_state or wifi_api.socket is None:
@@ -481,9 +467,23 @@ class TuyaLocalDevice(object):
 
         self._release_gateway_reader()
         # Close the persistent connection when exiting the loop
-        self._api.set_socketPersistent(False)
-        if self._api.parent:
-            self._api.parent.set_socketPersistent(False)
+        self._set_socket_persistent(False)
+
+    def _set_socket_persistent(self, persist):
+        """Set connection persistence without closing a shared gateway.
+
+        Closing a gateway's socket because one sub-device saw an error breaks
+        the in-flight requests of every other sub-device, which then close and
+        reopen it in turn. Gateways that accept only one local connection
+        cannot cope with that reconnect storm, so the shared connection stays
+        open; tinytuya reconnects it itself when it is actually broken, and it
+        is closed once no sub-device uses it.
+        """
+        self._api.set_socketPersistent(persist)
+        if self._gateway() is not None:
+            self._api.parent.set_socketPersistent(True)
+        elif self._api.parent:
+            self._api.parent.set_socketPersistent(persist)
 
     def _gateway(self):
         """Return the shared gateway object if this is a sub-device."""
@@ -755,9 +755,7 @@ class TuyaLocalDevice(object):
                     connections,
                 )
                 # Ensure we have a fresh connection for the next attempt
-                self._api.set_socketPersistent(False)
-                if self._api.parent:
-                    self._api.parent.set_socketPersistent(False)
+                self._set_socket_persistent(False)
 
                 if i + 1 == connections:
                     self._reset_cached_state()

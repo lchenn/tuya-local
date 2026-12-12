@@ -134,3 +134,93 @@ def test_process_message_wrapper_tracks_waiting_child():
     sub = tinytuya.Device(CID, cid=CID, parent=gw)
     gw._process_message(None, None, sub)
     assert gw._tuya_local_waiting_child is None
+
+
+def test_gateway_io_lock_is_shared_and_reentrant():
+    from custom_components.tuya_local.helpers.tinytuya_patch import gateway_io_lock
+
+    gw = _gateway()
+    lock = gateway_io_lock(gw)
+    assert gateway_io_lock(gw) is lock
+    with lock:
+        with lock:  # re-entrant: nested tinytuya calls must not deadlock
+            pass
+
+
+def test_child_call_waits_for_gateway_lock(mocker):
+    """A sub-device call cannot touch the socket while another holds it."""
+    import threading
+    import time
+
+    from custom_components.tuya_local.helpers.tinytuya_patch import gateway_io_lock
+
+    apply_cid_space_patch()
+    gw = tinytuya.Device(GW_ID, "127.0.0.1", KEY, version=3.4, connection_timeout=1)
+    gw.set_socketRetryLimit(1)
+    mocker.patch.object(gw, "_get_socket", return_value=False)  # no real socket
+    sub = tinytuya.Device(CID, cid=CID, parent=gw)
+    done = threading.Event()
+    held = threading.Event()
+    release = threading.Event()
+
+    def holder():
+        with gateway_io_lock(gw):
+            held.set()
+            release.wait(5)
+
+    def caller():
+        sub._send_receive(None)  # delegates to the gateway; fails fast, no device
+        done.set()
+
+    h = threading.Thread(target=holder)
+    h.start()
+    held.wait(2)
+    c = threading.Thread(target=caller)
+    c.start()
+    time.sleep(0.3)
+    assert not done.is_set()  # blocked behind the holder
+    release.set()
+    h.join()
+    c.join(10)
+    assert done.is_set()
+
+
+def test_pop_child_message_returns_only_own_message():
+    from custom_components.tuya_local.helpers.tinytuya_patch import pop_child_message
+
+    gw = _gateway()
+    a = tinytuya.Device("11 11", cid="11 11", parent=gw)
+    b = tinytuya.Device("22 22", cid="22 22", parent=gw)
+    gw.received_wrong_cid_queue = [(a, {"dps": {"2": 1}}), (b, {"dps": {"2": 2}})]
+
+    assert pop_child_message(gw, b) == {"dps": {"2": 2}}
+    assert pop_child_message(gw, b) is None
+    assert gw.received_wrong_cid_queue == [(a, {"dps": {"2": 1}})]
+
+
+def test_pop_child_message_never_blocks_when_gateway_busy():
+    import threading
+
+    from custom_components.tuya_local.helpers.tinytuya_patch import (
+        gateway_io_lock,
+        pop_child_message,
+    )
+
+    gw = _gateway()
+    a = tinytuya.Device("11 11", cid="11 11", parent=gw)
+    gw.received_wrong_cid_queue = [(a, {"dps": {}})]
+    held = threading.Event()
+    release = threading.Event()
+
+    def hold():
+        with gateway_io_lock(gw):
+            held.set()
+            release.wait(2)
+
+    t = threading.Thread(target=hold)
+    t.start()
+    held.wait(2)
+    assert pop_child_message(gw, a) is None
+    release.set()
+    t.join()
+    assert pop_child_message(gw, a) == {"dps": {}}

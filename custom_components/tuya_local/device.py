@@ -31,6 +31,7 @@ from .const import (
 from .helpers.config import get_device_id
 from .helpers.device_config import possible_matches
 from .helpers.log import log_json
+from .helpers.tinytuya_patch import pop_child_message
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -49,6 +50,8 @@ def _collect_possible_matches(cached_state, product_ids):
 
 
 class TuyaLocalDevice(object):
+    _SUBDEVICE_POLLING_INTERVAL = 300
+
     def __init__(
         self,
         name,
@@ -149,6 +152,11 @@ class TuyaLocalDevice(object):
         self._FAKE_IT_TIMEOUT = 5
         self._POLLING_INTERVAL = 30
         self._HEARTBEAT_INTERVAL = 5
+        if dev_cid:
+            # Gateways shared by many sub-devices: poll each one rarely. Their
+            # state still updates immediately from command acknowledgements
+            # and any reports the gateway pushes.
+            self._POLLING_INTERVAL = self._SUBDEVICE_POLLING_INTERVAL
         # More attempts are needed in auto mode so we can cycle through all
         # the possibilities a couple of times
         self._AUTO_CONNECTION_ATTEMPTS = len(API_PROTOCOL_VERSIONS) * 2 + 1
@@ -332,6 +340,10 @@ class TuyaLocalDevice(object):
 
         last_heartbeat = self._cached_state.get("updated_at", 0)
         wifi_api = self._api.parent or self._api
+
+        def follower_of_gateway():
+            return self._gateway() is not None and not self._claim_gateway_reader()
+
         while self._running:
             error_count = self._api_working_protocol_failures
             force_backoff = False
@@ -378,6 +390,10 @@ class TuyaLocalDevice(object):
                         full_poll = True
                     self._last_full_poll = now
                     last_heartbeat = now  # reset heartbeat timer on full poll
+                elif persist and follower_of_gateway():
+                    # Another sub-device reads the shared gateway socket and
+                    # heartbeats it; just collect messages queued for us.
+                    poll = pop_child_message(self._gateway(), self._api)
                 elif persist:
                     if now - last_heartbeat > self._HEARTBEAT_INTERVAL:
                         await self._hass.async_add_executor_job(
@@ -456,12 +472,44 @@ class TuyaLocalDevice(object):
             if not self.has_returned_state or wifi_api.socket is None:
                 force_backoff = True
             if self._running:
-                await asyncio.sleep(5 if force_backoff else 0.1)
+                if force_backoff:
+                    await asyncio.sleep(5)
+                elif self._gateway() is not None and not self._is_gateway_reader():
+                    await asyncio.sleep(0.5)
+                else:
+                    await asyncio.sleep(0.1)
 
+        self._release_gateway_reader()
         # Close the persistent connection when exiting the loop
         self._api.set_socketPersistent(False)
         if self._api.parent:
             self._api.parent.set_socketPersistent(False)
+
+    def _gateway(self):
+        """Return the shared gateway object if this is a sub-device."""
+        return self._api.parent if self.dev_cid else None
+
+    def _is_gateway_reader(self):
+        parent = self._gateway()
+        return parent is not None and getattr(parent, _READER_ATTR, None) is self
+
+    def _claim_gateway_reader(self):
+        """Make this sub-device the gateway's socket reader if none is active.
+
+        Only called from the event loop, so no locking is needed.
+        """
+        parent = self._gateway()
+        reader = getattr(parent, _READER_ATTR, None)
+        if reader is self:
+            return True
+        if reader is None or not getattr(reader, "_running", False):
+            setattr(parent, _READER_ATTR, self)
+            return True
+        return False
+
+    def _release_gateway_reader(self):
+        if self._is_gateway_reader():
+            setattr(self._gateway(), _READER_ATTR, None)
 
     def set_detected_product_id(self, product_id):
         self._product_ids.append(product_id)
@@ -836,6 +884,7 @@ class TuyaLocalDevice(object):
 # this lock each one can miss the others' gateway registration and open its
 # own connection, flooding gateways that accept only one local connection.
 _GATEWAY_LOCK = threading.Lock()
+_READER_ATTR = "_tuya_local_reader"
 
 
 def _get_or_create_gateway(hass, dev_id, address, local_key, register=True):

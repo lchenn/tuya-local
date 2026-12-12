@@ -875,3 +875,63 @@ async def test_refresh_error_914_stays_quiet_when_rotating_protocols(
         await subject.async_refresh()
 
     assert caplog.text == ""
+
+
+def test_one_reader_per_gateway(patched_hass, mock_api, mocker):
+    """Only one sub-device reads a shared gateway; others follow."""
+
+    class Gw:
+        pass
+
+    gw = Gw()
+
+    def make():
+        d = TuyaLocalDevice(
+            "Some name",
+            "gateway_id",
+            "some.ip.address",
+            "some_local_key",
+            "3.4",
+            "child",
+            patched_hass,
+        )
+        d._api = mocker.MagicMock()
+        d._api.parent = gw
+        d._running = True
+        return d
+
+    a, b = make(), make()
+    assert a._claim_gateway_reader()
+    assert not b._claim_gateway_reader()
+    assert a._is_gateway_reader() and not b._is_gateway_reader()
+
+    # A stopped reader is replaced
+    a._running = False
+    assert b._claim_gateway_reader()
+    assert b._is_gateway_reader()
+
+    b._release_gateway_reader()
+    assert not b._is_gateway_reader()
+
+
+def test_subdevice_polls_less_often(patched_hass, mock_api):
+    sub = TuyaLocalDevice(
+        "Some name",
+        "gateway_id",
+        "some.ip.address",
+        "some_local_key",
+        "3.4",
+        "child_id",
+        patched_hass,
+    )
+    plain = TuyaLocalDevice(
+        "Some name",
+        "dev_id",
+        "some.ip.address",
+        "some_local_key",
+        "3.4",
+        None,
+        patched_hass,
+    )
+    assert sub._POLLING_INTERVAL == TuyaLocalDevice._SUBDEVICE_POLLING_INTERVAL
+    assert plain._POLLING_INTERVAL == 30

@@ -23,9 +23,51 @@ import functools
 import importlib
 import json
 import logging
+import threading
 
 _LOGGER = logging.getLogger(__name__)
 _PATCHED_ATTR = "_tuya_local_cid_spaces_patched"
+_IO_LOCK_ATTR = "_tuya_local_io_lock"
+_IO_LOCK_GUARD = threading.Lock()
+
+
+def gateway_io_lock(gateway) -> threading.RLock:
+    """Return the lock serialising socket I/O on a shared gateway connection.
+
+    Every sub-device of a gateway shares one tinytuya parent object and its
+    socket. tuya-local runs one receive loop per sub-device in executor
+    threads, so without this lock several threads read and write the same
+    socket at once, corrupting frames and the 3.4 session.
+    """
+    lock = gateway.__dict__.get(_IO_LOCK_ATTR)
+    if lock is None:
+        with _IO_LOCK_GUARD:
+            lock = gateway.__dict__.get(_IO_LOCK_ATTR)
+            if lock is None:
+                lock = threading.RLock()
+                setattr(gateway, _IO_LOCK_ATTR, lock)
+    return lock
+
+
+def pop_child_message(gateway, child):
+    """Return a message already received for child, without socket I/O.
+
+    Messages for other sub-devices read by whichever thread holds the socket
+    are queued by tinytuya. Returns None if none is queued or the gateway is
+    busy (never blocks).
+    """
+    lock = gateway_io_lock(gateway)
+    if not lock.acquire(blocking=False):
+        return None
+    try:
+        queue = getattr(gateway, "received_wrong_cid_queue", None) or []
+        for item in queue:
+            if item[0] is child:
+                queue.remove(item)
+                return item[1]
+        return None
+    finally:
+        lock.release()
 
 
 def restore_cid(payload: bytes, cid: str) -> bytes:
@@ -130,4 +172,37 @@ def apply_cid_space_patch() -> None:
 
     cls._process_message = _process_message
     cls._decode_payload = _decode_payload
+
+    # Serialise socket I/O on gateways shared by several sub-devices.
+    original_send_receive = cls._send_receive
+    original_send_receive_quick = cls._send_receive_quick
+
+    @functools.wraps(original_send_receive)
+    def _send_receive(
+        self,
+        payload,
+        minresponse=28,
+        getresponse=True,
+        decode_response=True,
+        from_child=None,
+    ):
+        args = (payload, minresponse, getresponse, decode_response)
+        if self.parent or not (self.children or from_child):
+            return original_send_receive(self, *args, from_child=from_child)
+        with gateway_io_lock(self):
+            return original_send_receive(self, *args, from_child=from_child)
+
+    @functools.wraps(original_send_receive_quick)
+    def _send_receive_quick(self, payload, recv_retries, from_child=None):
+        if self.parent or not (self.children or from_child):
+            return original_send_receive_quick(
+                self, payload, recv_retries, from_child=from_child
+            )
+        with gateway_io_lock(self):
+            return original_send_receive_quick(
+                self, payload, recv_retries, from_child=from_child
+            )
+
+    cls._send_receive = _send_receive
+    cls._send_receive_quick = _send_receive_quick
     _LOGGER.debug("Patched tinytuya to preserve spaces in sub-device cids")

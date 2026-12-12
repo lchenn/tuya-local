@@ -76,6 +76,46 @@ def test_subdevice_unique_id_is_scoped_by_gateway(patched_hass, mock_api):
     assert subject.unique_id == "gateway_id/child_id"
 
 
+def test_test_subdevice_reuses_existing_gateway_connection(patched_hass, mock_api):
+    """A config flow test device shares the running gateway connection."""
+    parent = object()
+    lock = asyncio.Lock()
+    patched_hass.data[DOMAIN]["gateway_id"] = {
+        "tuyadevice": parent,
+        "tuyadevicelock": lock,
+    }
+
+    subject = TuyaLocalDevice(
+        "Test",
+        "gateway_id",
+        "some.ip.address",
+        "some_local_key",
+        "3.4",
+        "child_id",
+        patched_hass,
+        True,
+    )
+
+    assert mock_api.call_args.kwargs["parent"] is parent
+    assert subject._api_lock is lock
+
+
+def test_test_subdevice_does_not_register_new_gateway(patched_hass, mock_api):
+    """Without a running gateway, a test device must not register its own."""
+    TuyaLocalDevice(
+        "Test",
+        "gateway_id",
+        "some.ip.address",
+        "some_local_key",
+        "3.4",
+        "child_id",
+        patched_hass,
+        True,
+    )
+
+    assert "gateway_id" not in patched_hass.data[DOMAIN]
+
+
 def test_device_info(subject, mock_api):
     """Returns generic info plus the unique ID for categorisation."""
     assert subject.device_info == {

@@ -92,7 +92,10 @@ class TuyaLocalDevice(object):
         self.dev_cid = dev_cid
         try:
             if dev_cid:
-                if hass.data[DOMAIN].get(dev_id) and name != "Test":
+                # Reuse an existing gateway connection, including for config
+                # flow tests: many gateways accept only one local connection,
+                # so a second one for the test would be refused.
+                if hass.data[DOMAIN].get(dev_id):
                     parent = hass.data[DOMAIN][dev_id]["tuyadevice"]
                     parent_lock = hass.data[DOMAIN][dev_id].get(
                         "tuyadevicelock", asyncio.Lock()

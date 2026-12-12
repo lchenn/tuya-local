@@ -9,8 +9,14 @@ sub-devices with node ids that contain spaces (for example
 ``"16 35 1F 42"``). When sent the compacted ``"16351F42"`` they reply
 ``devid not found``, so the sub-devices cannot be controlled locally.
 
-This patch puts the original sub-device cid back into the generated
-payload. Devices whose cid has no spaces are unaffected.
+The same gateways answer ``json obj data unvalid`` to a status query of the
+form ``{"cid": "..."}`` and only return data when the query also carries
+``"ctype": 0`` (as their own control messages do).
+
+This patch rebuilds the payload for sub-devices whose cid contains spaces:
+the original cid is restored wherever it appears, and ``"ctype": 0`` is added
+to top-level status queries that lack it. Devices whose cid has no spaces
+are unaffected.
 """
 
 import functools
@@ -23,10 +29,35 @@ _PATCHED_ATTR = "_tuya_local_cid_spaces_patched"
 
 
 def restore_cid(payload: bytes, cid: str) -> bytes:
-    """Replace the space-stripped cid in payload with the original cid."""
-    compact = json.dumps(cid.replace(" ", "")).encode("utf-8")
-    original = json.dumps(cid).encode("utf-8")
-    return payload.replace(compact, original)
+    """Return payload with the space-stripped cid restored and ctype added.
+
+    Payloads that are not JSON objects fall back to a plain byte replacement
+    of the quoted compact cid.
+    """
+    compact = cid.replace(" ", "")
+    try:
+        obj = json.loads(payload)
+    except ValueError, UnicodeDecodeError:
+        obj = None
+
+    if not isinstance(obj, dict):
+        return payload.replace(
+            json.dumps(compact).encode("utf-8"), json.dumps(cid).encode("utf-8")
+        )
+
+    def fix(container):
+        if isinstance(container, dict) and container.get("cid") == compact:
+            container["cid"] = cid
+            return True
+        return False
+
+    top = fix(obj)
+    fix(obj.get("data"))
+    # A top-level cid without a "data" wrapper is a status/dp query.
+    if top and "data" not in obj and "dps" not in obj:
+        obj.setdefault("ctype", 0)
+
+    return json.dumps(obj, separators=(",", ":")).encode("utf-8")
 
 
 def apply_cid_space_patch() -> None:

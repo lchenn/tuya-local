@@ -82,3 +82,55 @@ def test_patch_is_idempotent():
     patched = tinytuya.Device.generate_payload
     apply_cid_space_patch()
     assert tinytuya.Device.generate_payload is patched
+
+
+class _Child:
+    cid = CID
+
+
+def _unvalid():
+    return {
+        "Error": "Invalid JSON Response from Device",
+        "Err": "900",
+        "Payload": "json obj data unvalid",
+    }
+
+
+def test_unvalid_error_is_attributed_to_waiting_child():
+    from custom_components.tuya_local.helpers.tinytuya_patch import (
+        attribute_unvalid_error,
+    )
+
+    assert attribute_unvalid_error(_unvalid(), _Child())["cid"] == CID
+
+
+def test_unvalid_error_not_attributed_without_child_or_spaces():
+    from custom_components.tuya_local.helpers.tinytuya_patch import (
+        attribute_unvalid_error,
+    )
+
+    assert "cid" not in attribute_unvalid_error(_unvalid(), None)
+
+    class Plain:
+        cid = "a1b2c3d4"
+
+    assert "cid" not in attribute_unvalid_error(_unvalid(), Plain())
+
+
+def test_other_errors_and_data_untouched():
+    from custom_components.tuya_local.helpers.tinytuya_patch import (
+        attribute_unvalid_error,
+    )
+
+    other = {"Err": "900", "Payload": "devid not found"}
+    assert "cid" not in attribute_unvalid_error(other, _Child())
+    data = {"dps": {"2": 98}, "cid": "x"}
+    assert attribute_unvalid_error(data, _Child())["cid"] == "x"
+
+
+def test_process_message_wrapper_tracks_waiting_child():
+    apply_cid_space_patch()
+    gw = _gateway()
+    sub = tinytuya.Device(CID, cid=CID, parent=gw)
+    gw._process_message(None, None, sub)
+    assert gw._tuya_local_waiting_child is None

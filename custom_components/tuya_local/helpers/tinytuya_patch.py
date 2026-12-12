@@ -60,6 +60,25 @@ def restore_cid(payload: bytes, cid: str) -> bytes:
     return json.dumps(obj, separators=(",", ":")).encode("utf-8")
 
 
+def attribute_unvalid_error(result, child):
+    """Tag a cid-less "data unvalid" error with the waiting child's cid.
+
+    Only applies to children whose cid contains spaces (the gateways this
+    module targets). Returns result, modified in place when tagged.
+    """
+    cid = getattr(child, "cid", None)
+    if (
+        cid
+        and " " in cid
+        and isinstance(result, dict)
+        and result.get("Err") == "900"
+        and "cid" not in result
+        and "data unvalid" in str(result.get("Payload", ""))
+    ):
+        result["cid"] = cid
+    return result
+
+
 def apply_cid_space_patch() -> None:
     """Patch tinytuya so sub-device cids keep their spaces. Idempotent."""
     module = importlib.import_module("tinytuya.core.XenonDevice")
@@ -79,4 +98,36 @@ def apply_cid_space_patch() -> None:
 
     setattr(generate_payload, _PATCHED_ATTR, True)
     cls.generate_payload = generate_payload
+
+    # These gateways answer a query for a sub-device they hold no cached data
+    # for with a bare "json obj data unvalid" that carries no cid. tinytuya
+    # cannot route it to the requesting child, discards it as "wrong CID" and
+    # the child sees no reply at all, so it is marked unavailable and cannot
+    # even be commanded. Attribute such cid-less "data unvalid" errors to the
+    # child that is waiting, so tuya-local's existing handling of error 900
+    # (reachable, no data) applies.
+    original_process = cls._process_message
+    original_decode = cls._decode_payload
+
+    @functools.wraps(original_process)
+    def _process_message(
+        self, msg, dev_type=None, from_child=None, minresponse=28, decode_response=True
+    ):
+        self._tuya_local_waiting_child = from_child
+        try:
+            return original_process(
+                self, msg, dev_type, from_child, minresponse, decode_response
+            )
+        finally:
+            self._tuya_local_waiting_child = None
+
+    @functools.wraps(original_decode)
+    def _decode_payload(self, payload):
+        return attribute_unvalid_error(
+            original_decode(self, payload),
+            getattr(self, "_tuya_local_waiting_child", None),
+        )
+
+    cls._process_message = _process_message
+    cls._decode_payload = _decode_payload
     _LOGGER.debug("Patched tinytuya to preserve spaces in sub-device cids")

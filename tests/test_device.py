@@ -144,6 +144,87 @@ async def test_delete_keeps_device_entry_when_stop_fails(hass, mocker):
     assert hass.data[DOMAIN]["deviceid"]["device"] is device
 
 
+def test_concurrent_subdevices_share_one_gateway(hass, mocker):
+    """Sub-devices created at the same time must not each open a gateway."""
+    import threading
+    import time as _time
+
+    from custom_components.tuya_local.device import _get_or_create_gateway
+
+    hass.data = {DOMAIN: {}}
+    created = []
+
+    def slow_device(*args, **kwargs):
+        _time.sleep(0.05)  # widen the window between lookup and registration
+        obj = object()
+        created.append(obj)
+        return obj
+
+    mocker.patch("tinytuya.Device", side_effect=slow_device)
+    results = []
+    threads = [
+        threading.Thread(
+            target=lambda: results.append(
+                _get_or_create_gateway(hass, "gw", "1.2.3.4", "key")
+            )
+        )
+        for _ in range(8)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert len(created) == 1
+    assert {id(parent) for parent, _ in results} == {id(created[0])}
+    assert len({id(lock) for _, lock in results}) == 1
+
+
+def test_gateway_bucket_without_connection_is_refilled(hass, mocker):
+    """A bucket left without a connection gets a new one instead of crashing."""
+    from custom_components.tuya_local.device import _get_or_create_gateway
+
+    hass.data = {DOMAIN: {"gw": {"other": 1}}}
+    new_parent = object()
+    mocker.patch("tinytuya.Device", return_value=new_parent)
+
+    parent, lock = _get_or_create_gateway(hass, "gw", "1.2.3.4", "key")
+
+    assert parent is new_parent
+    assert hass.data[DOMAIN]["gw"]["tuyadevice"] is new_parent
+    assert hass.data[DOMAIN]["gw"]["other"] == 1
+
+
+@pytest.mark.asyncio
+async def test_delete_last_subdevice_releases_gateway(hass, mocker):
+    """The gateway connection is closed once its last sub-device is deleted."""
+    parent = mocker.MagicMock()
+    child_a = mocker.MagicMock()
+    child_a.parent = parent
+    child_b = mocker.MagicMock()
+    child_b.parent = parent
+    parent.parent = None
+
+    def entry(child):
+        device = mocker.MagicMock()
+        device.async_stop = mocker.AsyncMock()
+        return {"device": device, "tuyadevice": child, "tuyadevicelock": None}
+
+    hass.data[DOMAIN] = {
+        "gw": {"tuyadevice": parent, "tuyadevicelock": asyncio.Lock()},
+        "gw/a": entry(child_a),
+        "gw/b": entry(child_b),
+    }
+
+    await async_delete_device(hass, {CONF_DEVICE_ID: "gw", "device_cid": "a"})
+    assert hass.data[DOMAIN]["gw"]["tuyadevice"] is parent
+    parent.close.assert_not_called()
+
+    await async_delete_device(hass, {CONF_DEVICE_ID: "gw", "device_cid": "b"})
+    assert "gw" not in hass.data[DOMAIN]
+    parent.close.assert_called_once()
+
+
 def test_has_returned_state(subject):
     """Returns True if the device has returned its state."""
     subject._cached_state = EUROM_600_HEATER_PAYLOAD

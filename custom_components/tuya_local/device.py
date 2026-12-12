@@ -4,6 +4,7 @@ API for Tuya Local devices.
 
 import asyncio
 import logging
+import threading
 from asyncio.exceptions import CancelledError
 from time import time
 
@@ -92,22 +93,9 @@ class TuyaLocalDevice(object):
         self.dev_cid = dev_cid
         try:
             if dev_cid:
-                # Reuse an existing gateway connection, including for config
-                # flow tests: many gateways accept only one local connection,
-                # so a second one for the test would be refused.
-                if hass.data[DOMAIN].get(dev_id):
-                    parent = hass.data[DOMAIN][dev_id]["tuyadevice"]
-                    parent_lock = hass.data[DOMAIN][dev_id].get(
-                        "tuyadevicelock", asyncio.Lock()
-                    )
-                else:
-                    parent = tinytuya.Device(dev_id, address, local_key)
-                    parent_lock = asyncio.Lock()
-                    if name != "Test":
-                        hass.data[DOMAIN][dev_id] = {
-                            "tuyadevice": parent,
-                            "tuyadevicelock": parent_lock,
-                        }
+                parent, parent_lock = _get_or_create_gateway(
+                    hass, dev_id, address, local_key, register=name != "Test"
+                )
                 self._api = tinytuya.Device(
                     dev_cid,
                     cid=dev_cid,
@@ -844,6 +832,70 @@ class TuyaLocalDevice(object):
         return keys[values.index(value)] if value in values else fallback
 
 
+# Sub-devices are created concurrently in executor threads at startup. Without
+# this lock each one can miss the others' gateway registration and open its
+# own connection, flooding gateways that accept only one local connection.
+_GATEWAY_LOCK = threading.Lock()
+
+
+def _get_or_create_gateway(hass, dev_id, address, local_key, register=True):
+    """Return the shared (gateway device, lock) for dev_id, creating if needed.
+
+    Existing gateway connections are reused, including for config flow tests,
+    since many gateways accept only one local connection. A gateway created for
+    a test (register=False) is not registered for others to share.
+    """
+    with _GATEWAY_LOCK:
+        domain_data = hass.data.setdefault(DOMAIN, {})
+        entry = domain_data.get(dev_id)
+        if isinstance(entry, dict) and entry.get("tuyadevice") is not None:
+            if entry.get("tuyadevicelock") is None:
+                entry["tuyadevicelock"] = asyncio.Lock()
+            return entry["tuyadevice"], entry["tuyadevicelock"]
+
+        parent = tinytuya.Device(dev_id, address, local_key)
+        parent_lock = asyncio.Lock()
+        if register:
+            if isinstance(entry, dict):
+                entry["tuyadevice"] = parent
+                entry["tuyadevicelock"] = parent_lock
+            else:
+                domain_data[dev_id] = {
+                    "tuyadevice": parent,
+                    "tuyadevicelock": parent_lock,
+                }
+        return parent, parent_lock
+
+
+def _gateway_in_use(domain_data, parent):
+    """Return True if any registered sub-device still uses this gateway."""
+    for entry in domain_data.values():
+        if not isinstance(entry, dict):
+            continue
+        api = entry.get("tuyadevice")
+        if api is not None and getattr(api, "parent", None) is parent:
+            return True
+    return False
+
+
+async def _async_release_gateway_if_unused(hass, parent):
+    """Close and unregister a gateway connection once no sub-device uses it."""
+    with _GATEWAY_LOCK:
+        domain_data = hass.data.get(DOMAIN, {})
+        if _gateway_in_use(domain_data, parent):
+            return
+        for key, entry in list(domain_data.items()):
+            if isinstance(entry, dict) and entry.get("tuyadevice") is parent:
+                entry.pop("tuyadevice", None)
+                entry.pop("tuyadevicelock", None)
+                if not entry:
+                    domain_data.pop(key, None)
+    try:
+        await hass.async_add_executor_job(parent.close)
+    except Exception as e:  # noqa: BLE001 - best effort socket cleanup
+        _LOGGER.debug("Error closing unused gateway connection: %s", e)
+
+
 def setup_device(hass: HomeAssistant, config: dict):
     """Setup a tuya device based on passed in config."""
 
@@ -879,11 +931,15 @@ async def async_delete_device(hass: HomeAssistant, config: dict):
         return
 
     device = device_entry.get("device")
+    api = device_entry.get("tuyadevice")
+    parent = getattr(api, "parent", None) if api is not None else None
     if device is not None:
         await device.async_stop()
         device_entry.pop("device", None)
     device_entry.pop("tuyadevice", None)
     device_entry.pop("tuyadevicelock", None)
+    if parent is not None:
+        await _async_release_gateway_if_unused(hass, parent)
     # Platform setup may cache entity instances in this bucket by config_id.
     # Only drop empty buckets here; async_unload_entry removes the whole bucket
     # after forwarded platform unloads complete.

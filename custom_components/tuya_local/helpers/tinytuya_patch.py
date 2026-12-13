@@ -46,10 +46,14 @@ def is_shared_gateway(device) -> bool:
 
 
 def connect_backoff(failures: int) -> float:
-    """Seconds to wait before reconnecting after consecutive failures."""
-    if failures <= 0:
+    """Seconds to wait before reconnecting after consecutive failures.
+
+    The first failure is retried immediately: these gateways often drop the
+    first connection attempt after a quiet period while their Wi-Fi wakes.
+    """
+    if failures <= 1:
         return 0
-    return min(CONNECT_BACKOFF_MAX, CONNECT_BACKOFF_MIN * 2 ** (failures - 1))
+    return min(CONNECT_BACKOFF_MAX, CONNECT_BACKOFF_MIN * 2 ** (failures - 2))
 
 
 def gateway_io_lock(gateway) -> threading.RLock:

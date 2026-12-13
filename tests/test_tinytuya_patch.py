@@ -234,8 +234,9 @@ def test_connect_backoff_grows_and_caps():
     )
 
     assert connect_backoff(0) == 0
-    assert connect_backoff(1) == CONNECT_BACKOFF_MIN
-    assert connect_backoff(2) == CONNECT_BACKOFF_MIN * 2
+    assert connect_backoff(1) == 0
+    assert connect_backoff(2) == CONNECT_BACKOFF_MIN
+    assert connect_backoff(3) == CONNECT_BACKOFF_MIN * 2
     assert connect_backoff(50) == CONNECT_BACKOFF_MAX
 
 
@@ -260,15 +261,16 @@ def _failing_gateway(mocker):
 def test_gateway_reconnects_are_throttled(mocker):
     gw, sub, connect = _failing_gateway(mocker)
 
-    first = gw._get_socket(False)
-    assert first is not True
-    assert connect.call_count == 1
+    # The first failure is retried at once; the second starts the backoff.
+    assert gw._get_socket(False) is not True
+    assert gw._get_socket(False) is not True
+    assert connect.call_count == 2
 
     # Every sub-device request during the backoff fails fast without
     # opening another connection to the gateway.
     for _ in range(20):
         assert sub.status()["Err"] in ("901", "905")
-    assert connect.call_count == 1
+    assert connect.call_count == 2
 
 
 def test_gateway_retries_after_backoff_and_resets_on_success(mocker):
@@ -279,15 +281,16 @@ def test_gateway_retries_after_backoff_and_resets_on_success(mocker):
 
     gw._get_socket(False)
     gw._get_socket(False)
-    assert connect.call_count == 1
+    gw._get_socket(False)
+    assert connect.call_count == 2
 
     clock.return_value = 100.0 + tinytuya_patch.CONNECT_BACKOFF_MIN + 0.1
     gw._get_socket(False)
-    assert connect.call_count == 2
-    # The second failure doubles the wait.
+    assert connect.call_count == 3
+    # The next failure doubles the wait.
     clock.return_value += tinytuya_patch.CONNECT_BACKOFF_MIN + 0.1
     gw._get_socket(False)
-    assert connect.call_count == 2
+    assert connect.call_count == 3
 
     connect.side_effect = None
     mocker.patch.object(gw, "_negotiate_session_key", return_value=True)

@@ -23,6 +23,7 @@ import functools
 import importlib
 import json
 import logging
+import socket
 import threading
 import time
 
@@ -36,6 +37,13 @@ CONNECT_BACKOFF_MIN = 5
 CONNECT_BACKOFF_MAX = 60
 # tinytuya's "Network Error: Device Unreachable"
 _ERR_OFFLINE = 905
+_REQUEST_PENDING_ATTR = "_tuya_local_request_pending"
+_RX_STARTED_ATTR = "_tuya_local_rx_started"
+_UNANSWERED_ATTR = "_tuya_local_unanswered"
+_TIMED_OUT_ATTR = "_tuya_local_timed_out"
+# Consecutive unanswered requests, with nothing received in between, before
+# a shared gateway connection is treated as dead and reopened.
+MAX_UNANSWERED_REQUESTS = 3
 
 
 def is_shared_gateway(device) -> bool:
@@ -215,7 +223,17 @@ def apply_cid_space_patch() -> None:
         if self.parent or not (self.children or from_child):
             return original_send_receive(self, *args, from_child=from_child)
         with gateway_io_lock(self):
-            return original_send_receive(self, *args, from_child=from_child)
+            setattr(self, _REQUEST_PENDING_ATTR, payload is not None)
+            setattr(self, _TIMED_OUT_ATTR, False)
+            try:
+                return original_send_receive(self, *args, from_child=from_child)
+            finally:
+                if getattr(self, _TIMED_OUT_ATTR, False):
+                    setattr(
+                        self, _UNANSWERED_ATTR, getattr(self, _UNANSWERED_ATTR, 0) + 1
+                    )
+                setattr(self, _REQUEST_PENDING_ATTR, False)
+                setattr(self, _TIMED_OUT_ATTR, False)
 
     @functools.wraps(original_send_receive_quick)
     def _send_receive_quick(self, payload, recv_retries, from_child=None):
@@ -269,4 +287,55 @@ def apply_cid_space_patch() -> None:
             return result
 
     cls._get_socket = _get_socket
+
+    # A request that gets no reply in time makes tinytuya close the socket
+    # and reconnect. On a shared gateway that drops every sub-device's
+    # connection, and gateways answer some requests late or not at all (for
+    # example a query for a sub-device they hold no data for, over a weak
+    # Wi-Fi link). Like LocalTuya, let such a request fail on its own and
+    # keep the connection, unless several requests in a row go unanswered
+    # with nothing received in between, which means the connection is dead.
+    # Only timeouts before any byte of a reply arrived are absorbed, so the
+    # stream is never left part-way through a message.
+    original_receive = cls._receive
+    original_recv_all = cls._recv_all
+
+    @functools.wraps(original_recv_all)
+    def _recv_all(self, length):
+        data = original_recv_all(self, length)
+        setattr(self, _RX_STARTED_ATTR, True)
+        return data
+
+    @functools.wraps(original_receive)
+    def _receive(self):
+        if not is_shared_gateway(self):
+            return original_receive(self)
+        setattr(self, _RX_STARTED_ATTR, False)
+        try:
+            msg = original_receive(self)
+        except socket.timeout:
+            if not getattr(self, _REQUEST_PENDING_ATTR, False) or getattr(
+                self, _RX_STARTED_ATTR, False
+            ):
+                raise
+            unanswered = getattr(self, _UNANSWERED_ATTR, 0)
+            if unanswered >= MAX_UNANSWERED_REQUESTS:
+                setattr(self, _UNANSWERED_ATTR, 0)
+                _LOGGER.debug(
+                    "Gateway %s: %d requests in a row unanswered, reconnecting",
+                    self.id,
+                    unanswered + 1,
+                )
+                raise
+            setattr(self, _TIMED_OUT_ATTR, True)
+            _LOGGER.debug(
+                "Gateway %s: no reply in time, keeping the connection", self.id
+            )
+            return None
+        setattr(self, _UNANSWERED_ATTR, 0)
+        setattr(self, _TIMED_OUT_ATTR, False)
+        return msg
+
+    cls._recv_all = _recv_all
+    cls._receive = _receive
     _LOGGER.debug("Patched tinytuya to preserve spaces in sub-device cids")

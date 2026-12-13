@@ -310,3 +310,50 @@ def test_plain_device_connects_are_not_throttled(mocker):
     dev._get_socket(False)
     dev._get_socket(False)
     assert connect.call_count == 2
+
+
+def _silent_gateway(mocker):
+    """A connected, patched gateway whose replies never arrive."""
+    import socket
+
+    sub = _sub()
+    gw = sub.parent
+    gw.set_socketPersistent(True)
+    gw.set_socketRetryLimit(1)
+    sock = mocker.MagicMock()
+    sock.recv.side_effect = socket.timeout("timed out")
+    gw.socket = sock
+    return gw, sub, sock
+
+
+def test_unanswered_request_keeps_shared_connection(mocker):
+    gw, sub, sock = _silent_gateway(mocker)
+
+    assert sub.status() is None
+    assert gw.socket is sock
+    sock.close.assert_not_called()
+    assert gw._tuya_local_unanswered == 1
+
+
+def test_repeated_unanswered_requests_reopen_connection(mocker):
+    from custom_components.tuya_local.helpers.tinytuya_patch import (
+        MAX_UNANSWERED_REQUESTS,
+    )
+
+    gw, sub, sock = _silent_gateway(mocker)
+    mocker.patch("tinytuya.core.XenonDevice.socket.socket")
+    for _ in range(MAX_UNANSWERED_REQUESTS):
+        sub.status()
+    sock.close.assert_not_called()
+
+    sub.status()
+    sock.close.assert_called()
+    assert gw._tuya_local_unanswered == 0
+
+
+def test_receive_only_timeout_unchanged(mocker):
+    gw, sub, sock = _silent_gateway(mocker)
+
+    assert gw.receive() is None
+    assert gw.socket is sock
+    assert getattr(gw, "_tuya_local_unanswered", 0) == 0

@@ -370,6 +370,18 @@ class TestCurrentState:
         cover._control_dp.get_value.return_value = "close"
         assert cover._current_state == "closing"
 
+    def test_mid_position_with_only_position_dp_is_opened(self):
+        cover = _make_cover(action=False, currentpos=False, position=True)
+        cover._position_dp.get_value.return_value = 40
+        assert cover._current_state == "opened"
+        assert cover.is_closed is False
+
+    def test_mid_position_without_currentpos_value_is_opened(self):
+        cover = _make_cover(action=False, currentpos=True, position=True)
+        cover._currentpos_dp.get_value.return_value = None
+        cover._position_dp.get_value.return_value = 40
+        assert cover._current_state == "opened"
+
     def test_none_when_no_position(self):
         cover = _make_cover(
             action=False,

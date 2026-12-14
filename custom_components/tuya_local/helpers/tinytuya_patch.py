@@ -41,6 +41,10 @@ _REQUEST_PENDING_ATTR = "_tuya_local_request_pending"
 _RX_STARTED_ATTR = "_tuya_local_rx_started"
 _UNANSWERED_ATTR = "_tuya_local_unanswered"
 _TIMED_OUT_ATTR = "_tuya_local_timed_out"
+_LAST_RX_ATTR = "_tuya_local_last_rx"
+# A shared gateway connection counts as alive while the gateway has sent
+# something (heartbeat replies arrive every few seconds) within this time.
+LINK_ALIVE_SECONDS = 30
 # Consecutive unanswered requests, with nothing received in between, before
 # a shared gateway connection is treated as dead and reopened.
 MAX_UNANSWERED_REQUESTS = 3
@@ -50,6 +54,16 @@ def is_shared_gateway(device) -> bool:
     """Return True for a gateway object whose socket sub-devices share."""
     return not getattr(device, "parent", None) and bool(
         getattr(device, "children", None)
+    )
+
+
+def gateway_link_ok(gateway) -> bool:
+    """Return True while a shared gateway connection is up and responsive."""
+    last_rx = gateway.__dict__.get(_LAST_RX_ATTR)
+    return (
+        getattr(gateway, "socket", None) is not None
+        and isinstance(last_rx, float)
+        and time.monotonic() - last_rx < LINK_ALIVE_SECONDS
     )
 
 
@@ -270,6 +284,7 @@ def apply_cid_space_patch() -> None:
             if result is True:
                 setattr(self, _CONNECT_FAILURES_ATTR, 0)
                 setattr(self, _NEXT_CONNECT_ATTR, 0)
+                setattr(self, _LAST_RX_ATTR, time.monotonic())
             else:
                 failures = getattr(self, _CONNECT_FAILURES_ATTR, 0) + 1
                 setattr(self, _CONNECT_FAILURES_ATTR, failures)
@@ -310,6 +325,13 @@ def apply_cid_space_patch() -> None:
     def _receive(self):
         if not is_shared_gateway(self):
             return original_receive(self)
+        if getattr(self, _REQUEST_PENDING_ATTR, False) and getattr(
+            self, _TIMED_OUT_ATTR, False
+        ):
+            # tinytuya reads again after an empty result; after an absorbed
+            # timeout that would hold the shared connection for a second
+            # full timeout, so report no reply straight away.
+            return None
         setattr(self, _RX_STARTED_ATTR, False)
         try:
             msg = original_receive(self)
@@ -334,6 +356,8 @@ def apply_cid_space_patch() -> None:
             return None
         setattr(self, _UNANSWERED_ATTR, 0)
         setattr(self, _TIMED_OUT_ATTR, False)
+        if msg is not None:
+            setattr(self, _LAST_RX_ATTR, time.monotonic())
         return msg
 
     cls._recv_all = _recv_all

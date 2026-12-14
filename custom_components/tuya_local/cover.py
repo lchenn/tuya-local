@@ -147,11 +147,16 @@ class TuyaLocalCover(TuyaLocalEntity, CoverEntity):
         elif pos > 95:
             return "opened"
 
-        if (
-            self._currentpos_dp
-            and self._currentpos_dp.get_value(self._device) is not None
-            and self._position_dp
+        if self._currentpos_dp is None or (
+            self._currentpos_dp.get_value(self._device) is None
         ):
+            # Only a position is known (e.g. RF motors behind a gateway that
+            # report just their last position): a partly open cover is open,
+            # as for Home Assistant's own position-based covers. Reporting
+            # unknown makes automations treat it as unavailable.
+            return "opened"
+
+        if self._position_dp:
             setpos = self._position_dp.get_value(self._device)
             if setpos is not None and abs(setpos - pos) <= 2:
                 # if the current position is around the set position,

@@ -997,3 +997,28 @@ async def test_stopping_subdevice_leaves_gateway_running(
 
     sub._api.parent.set_socketPersistent.assert_not_called()
     sub._api.parent.set_socketRetryLimit.assert_not_called()
+
+
+def test_subdevice_keeps_state_and_follows_gateway_link(patched_hass, mock_api, mocker):
+    link = mocker.patch(
+        "custom_components.tuya_local.device.gateway_link_ok", return_value=True
+    )
+    sub = _subdevice_with_gateway(patched_hass, mocker)
+    sub._cached_state = {"2": 40, "updated_at": time()}
+    assert sub.has_returned_state
+
+    # An outage keeps the last known state but the device is unavailable
+    # until the gateway link is back.
+    sub._reset_cached_state()
+    assert sub._cached_state["2"] == 40
+    link.return_value = False
+    assert not sub.has_returned_state
+    link.return_value = True
+    assert sub.has_returned_state
+
+
+def test_plain_device_reset_clears_state(subject):
+    subject._cached_state = {"2": 40, "updated_at": time()}
+    subject._reset_cached_state()
+    assert subject._cached_state == {"updated_at": 0}
+    assert not subject.has_returned_state

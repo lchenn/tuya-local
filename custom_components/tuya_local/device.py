@@ -31,7 +31,7 @@ from .const import (
 from .helpers.config import get_device_id
 from .helpers.device_config import possible_matches
 from .helpers.log import log_json
-from .helpers.tinytuya_patch import pop_child_message
+from .helpers.tinytuya_patch import gateway_link_ok, pop_child_message
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -138,6 +138,8 @@ class TuyaLocalDevice(object):
         self._protocol_configured = protocol_version
         self._poll_only = poll_only
         self._temporary_poll = False
+        self._last_available = False
+        self._cached_state = {}
         self._reset_cached_state()
 
         self._hass = hass
@@ -191,9 +193,20 @@ class TuyaLocalDevice(object):
 
     @property
     def has_returned_state(self):
-        """Return True if the device has returned some state."""
+        """Return True if the device has returned some state.
+
+        A gateway sub-device keeps its last known state across outages and
+        is available while the shared gateway connection is alive, as in
+        LocalTuya. Otherwise every sub-device stays unavailable after an
+        outage until its own status query is answered, which on a busy or
+        weak gateway can take many minutes for dozens of sub-devices.
+        """
         cached = self._get_cached_state()
-        return len(cached) > 1 or cached.get("updated_at", 0) > 0
+        returned = len(cached) > 1 or cached.get("updated_at", 0) > 0
+        gateway = self._gateway()
+        if gateway is not None:
+            return returned and gateway_link_ok(gateway)
+        return returned
 
     @callback
     def actually_start(self, event=None):
@@ -455,7 +468,14 @@ class TuyaLocalDevice(object):
                 self._set_socket_persistent(False)
                 force_backoff = True
 
-            if not self.has_returned_state or wifi_api.socket is None:
+            available = self.has_returned_state
+            if available != self._last_available:
+                # Availability of gateway sub-devices also changes with the
+                # gateway connection, without a message for this device.
+                self._last_available = available
+                for entity in self._children:
+                    entity.async_schedule_update_ha_state()
+            if not available or wifi_api.socket is None:
                 force_backoff = True
             if self._running:
                 if force_backoff:
@@ -597,7 +617,11 @@ class TuyaLocalDevice(object):
         self._cached_state[dps_id] = value
 
     def _reset_cached_state(self):
-        self._cached_state = {"updated_at": 0}
+        if self._gateway() is not None:
+            # Keep the last known state; availability follows the gateway.
+            self._cached_state = {**self._cached_state, "updated_at": 0}
+        else:
+            self._cached_state = {"updated_at": 0}
         self._pending_updates = {}
         self._last_connection = 0
         self._last_full_poll = 0

@@ -357,3 +357,40 @@ def test_receive_only_timeout_unchanged(mocker):
     assert gw.receive() is None
     assert gw.socket is sock
     assert getattr(gw, "_tuya_local_unanswered", 0) == 0
+
+
+def test_unanswered_request_waits_only_once(mocker):
+    gw, sub, sock = _silent_gateway(mocker)
+
+    sub.status()
+    assert sock.recv.call_count == 1
+
+
+def test_gateway_link_ok_follows_received_messages(mocker):
+    from custom_components.tuya_local.helpers import tinytuya_patch
+
+    gw, sub, sock = _silent_gateway(mocker)
+    clock = mocker.patch.object(tinytuya_patch.time, "monotonic", return_value=50.0)
+    assert not tinytuya_patch.gateway_link_ok(gw)
+
+    gw._tuya_local_last_rx = 50.0  # as set when a message is received
+    assert tinytuya_patch.gateway_link_ok(gw)
+
+    clock.return_value = 50.0 + tinytuya_patch.LINK_ALIVE_SECONDS + 1
+    assert not tinytuya_patch.gateway_link_ok(gw)
+
+    gw._tuya_local_last_rx = clock.return_value
+    gw.socket = None
+    assert not tinytuya_patch.gateway_link_ok(gw)
+
+
+def test_successful_connect_marks_link_alive(mocker):
+    from custom_components.tuya_local.helpers import tinytuya_patch
+
+    sub = _sub()
+    gw = sub.parent
+    gw.set_socketRetryDelay(0)
+    mocker.patch("tinytuya.core.XenonDevice.socket.socket")
+    mocker.patch.object(gw, "_negotiate_session_key", return_value=True)
+    assert gw._get_socket(False) is True
+    assert tinytuya_patch.gateway_link_ok(gw)

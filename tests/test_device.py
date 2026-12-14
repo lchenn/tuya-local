@@ -1017,6 +1017,19 @@ def test_subdevice_keeps_state_and_follows_gateway_link(patched_hass, mock_api, 
     assert sub.has_returned_state
 
 
+def test_subdevice_fetched_state_ignores_gateway_link(patched_hass, mock_api, mocker):
+    # Setup checks a sub-device before it runs, when the gateway connection
+    # has already been closed after its status query; it must still pass.
+    mocker.patch(
+        "custom_components.tuya_local.device.gateway_link_ok", return_value=False
+    )
+    sub = _subdevice_with_gateway(patched_hass, mocker)
+    assert not sub.has_fetched_state
+    sub._cached_state = {"2": 40, "updated_at": time()}
+    assert sub.has_fetched_state
+    assert not sub.has_returned_state
+
+
 def test_plain_device_reset_clears_state(subject):
     subject._cached_state = {"2": 40, "updated_at": time()}
     subject._reset_cached_state()

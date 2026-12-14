@@ -1082,7 +1082,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         cleanup_failed_device(hass, device_id)
         raise ConfigEntryNotReady("tuya-local device not ready") from e
 
-    if not device.has_returned_state:
+    if not device.has_fetched_state:
         cleanup_failed_device(hass, device_id)
         raise ConfigEntryNotReady("tuya-local device offline")
 

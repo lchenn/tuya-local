@@ -201,12 +201,21 @@ class TuyaLocalDevice(object):
         outage until its own status query is answered, which on a busy or
         weak gateway can take many minutes for dozens of sub-devices.
         """
-        cached = self._get_cached_state()
-        returned = len(cached) > 1 or cached.get("updated_at", 0) > 0
         gateway = self._gateway()
         if gateway is not None:
-            return returned and gateway_link_ok(gateway)
-        return returned
+            return self.has_fetched_state and gateway_link_ok(gateway)
+        return self.has_fetched_state
+
+    @property
+    def has_fetched_state(self):
+        """Return True if the device has answered a status query.
+
+        Unlike has_returned_state this ignores the gateway link, so it suits
+        one-off checks such as setup: a sub-device that is not yet running
+        does not keep the gateway connection open after its query.
+        """
+        cached = self._get_cached_state()
+        return len(cached) > 1 or cached.get("updated_at", 0) > 0
 
     @callback
     def actually_start(self, event=None):

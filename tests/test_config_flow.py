@@ -103,7 +103,7 @@ async def test_async_setup_entry_cleans_up_failed_device(hass, mocker, refresh_e
     mock_device = mocker.MagicMock()
     if refresh_error is None:
         mock_device.async_refresh = mocker.AsyncMock()
-        mock_device.has_returned_state = False
+        mock_device.has_fetched_state = False
     else:
         mock_device.async_refresh = mocker.AsyncMock(side_effect=refresh_error)
 
@@ -449,7 +449,7 @@ async def test_async_test_connection_valid(hass, mocker):
         "custom_components.tuya_local.config_flow.TuyaLocalDevice"
     )
     mock_instance = mocker.AsyncMock()
-    mock_instance.has_returned_state = True
+    mock_instance.has_fetched_state = True
     mock_instance.pause = mocker.MagicMock()
     mock_instance.resume = mocker.MagicMock()
     mock_device.return_value = mock_instance
@@ -476,7 +476,7 @@ async def test_async_test_connection_for_subdevice_valid(hass, mocker):
         "custom_components.tuya_local.config_flow.TuyaLocalDevice"
     )
     mock_instance = mocker.AsyncMock()
-    mock_instance.has_returned_state = True
+    mock_instance.has_fetched_state = True
     mock_instance.pause = mocker.MagicMock()
     mock_instance.resume = mocker.MagicMock()
     mock_device.return_value = mock_instance
@@ -504,7 +504,7 @@ async def test_async_test_connection_invalid(hass, mocker):
         "custom_components.tuya_local.config_flow.TuyaLocalDevice"
     )
     mock_instance = mocker.AsyncMock()
-    mock_instance.has_returned_state = False
+    mock_instance.has_fetched_state = False
     mock_instance._api = mocker.MagicMock()
     mock_device.return_value = mock_instance
     device = await config_flow.async_test_connection(
@@ -1477,7 +1477,7 @@ async def test_async_test_connection_fixed_protocol_success(hass, mocker):
         "custom_components.tuya_local.config_flow.TuyaLocalDevice"
     )
     mock_instance = mocker.AsyncMock()
-    mock_instance.has_returned_state = True
+    mock_instance.has_fetched_state = True
     mock_device.return_value = mock_instance
 
     device = await config_flow.async_test_connection(
@@ -1499,7 +1499,7 @@ async def test_async_test_connection_fixed_protocol_no_state(hass, mocker):
         "custom_components.tuya_local.config_flow.TuyaLocalDevice"
     )
     mock_instance = mocker.AsyncMock()
-    mock_instance.has_returned_state = False
+    mock_instance.has_fetched_state = False
     mock_device.return_value = mock_instance
 
     device = await config_flow.async_test_connection(
@@ -1543,7 +1543,7 @@ async def test_async_test_connection_auto_all_protocols_fail(hass, mocker):
         "custom_components.tuya_local.config_flow.TuyaLocalDevice"
     )
     mock_instance = mocker.AsyncMock()
-    mock_instance.has_returned_state = False
+    mock_instance.has_fetched_state = False
     mock_instance._api = mocker.MagicMock()
     mock_instance._api.parent = None
     mock_device.return_value = mock_instance

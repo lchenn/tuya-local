@@ -1030,6 +1030,22 @@ def test_subdevice_fetched_state_ignores_gateway_link(patched_hass, mock_api, mo
     assert not sub.has_returned_state
 
 
+def test_subdevice_keeps_persistent_mode_while_gateway_link_down(
+    patched_hass, mock_api, mocker
+):
+    # Falling back to infrequent polling while the link is down would leave
+    # the sub-device unavailable for minutes after the gateway is back.
+    mocker.patch(
+        "custom_components.tuya_local.device.gateway_link_ok", return_value=False
+    )
+    sub = _subdevice_with_gateway(patched_hass, mocker)
+    assert sub.should_poll
+    sub._cached_state = {"2": 40, "updated_at": time()}
+    sub._reset_cached_state()
+    assert not sub.has_returned_state
+    assert not sub.should_poll
+
+
 def test_plain_device_reset_clears_state(subject):
     subject._cached_state = {"2": 40, "updated_at": time()}
     subject._reset_cached_state()

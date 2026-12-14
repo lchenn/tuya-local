@@ -171,6 +171,10 @@ class TuyaLocalCover(TuyaLocalEntity, CoverEntity):
                 elif cmd == "close":
                     return "closing"
 
+        # Stopped part way (e.g. stopped by hand before reaching the set
+        # position): a partly open cover is open.
+        return "opened"
+
     @property
     def is_opening(self):
         """Return if the cover is opening or not."""

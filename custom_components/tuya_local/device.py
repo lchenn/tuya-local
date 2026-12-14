@@ -333,7 +333,11 @@ class TuyaLocalDevice(object):
 
     @property
     def should_poll(self):
-        return self._poll_only or self._temporary_poll or not self.has_returned_state
+        # A gateway sub-device that has answered before keeps using the shared
+        # persistent connection while the gateway link is down, so that it is
+        # back as soon as the gateway reconnects instead of falling back to
+        # infrequent polling.
+        return self._poll_only or self._temporary_poll or not self.has_fetched_state
 
     def pause(self):
         self._temporary_poll = True

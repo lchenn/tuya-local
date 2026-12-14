@@ -382,6 +382,16 @@ class TestCurrentState:
         cover._position_dp.get_value.return_value = 40
         assert cover._current_state == "opened"
 
+    def test_stopped_short_of_setpos_is_opened(self):
+        # Told to close but stopped part way: neither unknown nor moving.
+        cover = _make_cover(action=False, currentpos=True, position=True, control=True)
+        cover._currentpos_dp.get_value.return_value = 54
+        cover._position_dp.get_value.return_value = 0
+        cover._control_dp.get_value.return_value = None
+        assert cover._current_state == "opened"
+        assert cover.is_closed is False
+        assert cover.is_closing is False
+
     def test_none_when_no_position(self):
         cover = _make_cover(
             action=False,
